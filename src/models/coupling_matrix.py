@@ -32,10 +32,17 @@ from .common import ResMLP
 N_RES = 12
 MAIN = [(k, k + 1) for k in range(1, N_RES)]                  # 11 основных связей (1-based)
 CROSS = [(4, 9), (5, 8), (2, 11), (3, 10)]
-# Стартовые значения нормированной матрицы (типичный 12-полюсный фильтр ~20 дБ)
-MAIN0 = [0.87, 0.62, 0.57, 0.55, 0.54, 0.54, 0.54, 0.55, 0.57, 0.62, 0.87]
-CROSS0 = [0.08, 0.12, 0.02, 0.05]
-R0 = 1.10
+# Стартовая матрица — синтезированная матрица связей ЭТОГО фильтра из статьи в приложении к кейсу:
+# Беляев и др., Письма в ЖТФ, 2024, т. 50, вып. 15 (таблица «Матрица связи фильтра двенадцатого порядка»).
+# f0 = 12.73 ГГц, полоса 36 МГц по уровню -1 дБ (FBW ≈ 0.283 %), Q0 = 6000.
+# Перекрёстные связи: 4-9 и 3-10 емкостные (<0), 5-8 и 2-11 индуктивные (>0).
+MAIN0 = [1.05461, 0.668934, 0.594437, 0.507167, 0.422829, 0.671303,
+         0.423016, 0.507249, 0.594529, 0.669319, 1.054203]
+CROSS0 = [0.05221, 0.044755, 0.011188, 0.01492]           # |M| для 4-9, 5-8, 2-11, 3-10
+PAPER_SIGNS = (-1, 1, 1, -1)
+R0 = 1.251899 ** 2                                        # R = M_S1²
+F0_GHZ, FBW0, Q0 = 12.73, 36e6 / 12.73e9, 6000.0
+G0 = 1.0 / (FBW0 * Q0)                                    # нормированные потери резонаторов ≈ 0.059
 N_THETA = N_RES + len(MAIN) + len(CROSS) + 2 + 1               # diag, main, cross, R1, R2, g -> 30
 
 
@@ -62,10 +69,10 @@ class CouplingMatrixSurrogate(nn.Module):
         # глобальные (общие для всех вариантов) параметры — уточняются при prefit и обучении
         self.theta0 = nn.Parameter(torch.zeros(N_THETA))
         # f0 = f0_ref·(1 + fbw_ref·df0): сдвиг в долях полосы, чтобы шаг оптимизатора был соизмерим с резонансами
-        self.register_buffer('f0_ref', torch.tensor(12.7304, dtype=torch.float64))
-        self.register_buffer('fbw_ref', torch.tensor(0.0057, dtype=torch.float64))
+        self.register_buffer('f0_ref', torch.tensor(F0_GHZ, dtype=torch.float64))
+        self.register_buffer('fbw_ref', torch.tensor(FBW0, dtype=torch.float64))
         self.df0 = nn.Parameter(torch.tensor(0.0))
-        self.log_fbw = nn.Parameter(torch.tensor(math.log(0.0057)))
+        self.log_fbw = nn.Parameter(torch.tensor(math.log(FBW0)))
         self.port = nn.Parameter(torch.zeros(4))                 # a1, b1, a2, b2
         self.cm_scale = cm_scale
         self.net = ResMLP(in_dim, N_THETA + 4, width, depth)      # Δθ(x) и Δфаз(x); стартует с нуля
@@ -78,7 +85,7 @@ class CouplingMatrixSurrogate(nn.Module):
 
     # ------------------------------------------------------------------ параметризация
     @torch.no_grad()
-    def _set_default_theta(self, cross_signs=(-1, 1, 1, -1)):
+    def _set_default_theta(self, cross_signs=PAPER_SIGNS):
         t = torch.zeros(N_THETA)
         o = N_RES
         t[o:o + len(MAIN)] = torch.tensor(MAIN0)
@@ -86,7 +93,7 @@ class CouplingMatrixSurrogate(nn.Module):
         t[o:o + len(CROSS)] = torch.tensor([s * v for s, v in zip(cross_signs, CROSS0)])
         o += len(CROSS)
         t[o], t[o + 1] = _soft_inv(R0), _soft_inv(R0)
-        t[o + 2] = _soft_inv(0.003)
+        t[o + 2] = _soft_inv(G0)
         self.theta0.copy_(t)
 
     def _matrix(self, theta):
@@ -168,13 +175,15 @@ class CouplingMatrixSurrogate(nn.Module):
         yd = y.double()
         sd = [torch.complex(yd[:, 2 * c], yd[:, 2 * c + 1]) for c in range(3)]      # S11, S21, S22
         fg, fn = self.f_ghz.double(), self.fn.double()
-        pb = (20 * torch.log10(sd[1].abs() + 1e-15) > -3).nonzero().flatten()
+        # полоса по уровню -1 дБ от минимальных потерь — как в статье (36 МГц у номинала)
+        db21 = 20 * torch.log10(sd[1].abs() + 1e-15)
+        pb = (db21 > db21.max() - 1).nonzero().flatten()
+        f0, fbw = F0_GHZ, FBW0
         if len(pb) > 10:
             f_lo, f_hi = float(fg[pb[0]]), float(fg[pb[-1]])
-            f0 = math.sqrt(f_lo * f_hi)
-            fbw = (f_hi - f_lo) / f0 / 1.07                    # -3 дБ полоса ≈ 1.07 × полоса пульсаций
-        else:
-            f0, fbw = float(fg.mean()), 0.005
+            f0_est, fbw_est = math.sqrt(f_lo * f_hi), (f_hi - f_lo) / math.sqrt(f_lo * f_hi)
+            if 0.5 * FBW0 < fbw_est < 2 * FBW0:                # иначе остаёмся на значениях статьи
+                f0, fbw = f0_est, fbw_est
         self.f0_ref.fill_(f0)
         self.fbw_ref.fill_(fbw)
         mag_t = y.view(-1, 3, 2).pow(2).sum(-1).add(1e-12).sqrt()[None]             # (1, F, 3)
