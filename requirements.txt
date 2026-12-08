@@ -1,0 +1,11 @@
+# Python 3.10+. PyTorch ставить отдельно под CUDA: https://pytorch.org/get-started/locally/
+#   pip install torch --index-url https://download.pytorch.org/whl/cu128
+#   cu128 подходит и для RTX 4060 (Ada), и для RTX 5060 (Blackwell, нужна CUDA >= 12.8).
+#   Для Python 3.14 сборок cu124 нет — только cu128+.
+torch>=2.4
+numpy>=1.26
+scipy>=1.11
+scikit-learn>=1.4
+scikit-rf>=1.0
+matplotlib>=3.8
+joblib>=1.3
