@@ -10,3 +10,5 @@ reports/
 *.joblib
 preds*/
 .ipynb_checkpoints/
+.venv-cuda/
+.wheels/
