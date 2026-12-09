@@ -1,0 +1,15 @@
+[fold 0] cm_residual: 1.60M параметров {'prefit_sample': 634, 'prefit_mag_mse': 0.0004774070403072983, 'prefit_cplx_mse': 1.215698375744978e-06, 'prefit_r2_on_sample': 0.9999952912330627, 'f0_ghz': 12.723545554757118, 'fbw': 0.0028176908381283283, 'stageA_start_losses': [0.0005710073164664209, 0.0008185723563656211]}
+[fold 0] ep    5 loss_mse 9.586e-03 val r2 0.849603 mag_mae 0.03482 (best 0.849603 @ 5)
+[fold 0] ep   10 loss_mse 3.310e-03 val r2 0.940003 mag_mae 0.01964 (best 0.940003 @ 10)
+[fold 0] ep   15 loss_mse 6.428e-04 val r2 0.966902 mag_mae 0.01241 (best 0.966902 @ 15)
+[fold 0] ep   20 loss_mse 1.546e-04 val r2 0.997816 mag_mae 0.00301 (best 0.997816 @ 20)
+[fold 0] ep   25 loss_mse 9.158e-05 val r2 0.999358 mag_mae 0.00151 (best 0.999358 @ 25)
+[fold 0] ep   30 loss_mse 6.655e-05 val r2 0.999601 mag_mae 0.00112 (best 0.999601 @ 30)
+[fold 0] ep   35 loss_mse 3.009e-05 val r2 0.999709 mag_mae 0.00093 (best 0.999709 @ 35)
+[fold 0] ep   40 loss_mse 1.937e-05 val r2 0.999769 mag_mae 0.00081 (best 0.999769 @ 40)
+[fold 0] ep   45 loss_mse 1.095e-05 val r2 0.999806 mag_mae 0.00073 (best 0.999806 @ 45)
+[fold 0] ep   50 loss_mse 7.198e-06 val r2 0.999828 mag_mae 0.00068 (best 0.999828 @ 50)
+[fold 0] ep   55 loss_mse 5.305e-06 val r2 0.999841 mag_mae 0.00065 (best 0.999841 @ 55)
+[fold 0] ep   60 loss_mse 4.816e-06 val r2 0.999847 mag_mae 0.00063 (best 0.999847 @ 60)
+[fold 0] VAL {'r2': 0.9998474890946899, 'magnitude_mae': 0.0006285233992164148}  TEST {'r2': 0.9998512872941131, 'magnitude_mae': 0.0006314323593386143}
+ИТОГ exp_cm5_f0: тест (среднее по 1 фолдам) {'r2': 0.9998512872941131, 'magnitude_mae': 0.0006314323593386143}

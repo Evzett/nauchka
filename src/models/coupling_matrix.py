@@ -53,7 +53,7 @@ def _soft_inv(y):
 class CouplingMatrixSurrogate(nn.Module):
     def __init__(self, in_dim: int, f_norm, f_hz=None, n_ch: int = 6, width: int = 256, depth: int = 4,
                  residual_rank: int = 32, cm_scale: float = 0.05, prefit_steps: int = 1500,
-                 prefit_starts_steps: int = 250, solve_dtype: str = 'complex64', **_):
+                 prefit_starts_steps: int = 250, prefit_candidates: int = 4, solve_dtype: str = 'complex64', **_):
         super().__init__()
         assert n_ch == 6
         f_norm = np.asarray(f_norm, dtype=np.float64)
@@ -66,6 +66,7 @@ class CouplingMatrixSurrogate(nn.Module):
         self.cdtype = getattr(torch, solve_dtype)
         self.rdtype = torch.float32 if self.cdtype == torch.complex64 else torch.float64
         self.prefit_steps, self.prefit_starts_steps = prefit_steps, prefit_starts_steps
+        self.prefit_candidates = prefit_candidates
         # глобальные (общие для всех вариантов) параметры — уточняются при prefit и обучении
         self.theta0 = nn.Parameter(torch.zeros(N_THETA))
         # f0 = f0_ref·(1 + fbw_ref·df0): сдвиг в долях полосы, чтобы шаг оптимизатора был соизмерим с резонансами
@@ -170,7 +171,34 @@ class CouplingMatrixSurrogate(nn.Module):
         Этап C: совместное уточнение по комплексным S (официальная метрика R² — комплексная).
         """
         dev = self.theta0.device
-        i0 = int(torch.argmin(x_train[:, :17].float().pow(2).sum(1))) if x_train is not None else 0
+        if x_train is None:
+            return self._prefit_one(y_train, 0)
+        # Мульти-кандидат: подгоняем базу по нескольким ближайшим к номиналу вариантам и берём ту,
+        # что лучше описывает соседей (база, идеально подогнанная под один вариант, может оказаться
+        # «эквивалентным», но плохо обобщающимся решением — так было на фолде 2).
+        order = torch.argsort(x_train[:, :17].float().pow(2).sum(1))
+        k = max(1, min(self.prefit_candidates, len(order)))
+        nb = order[k:k + 64].tolist() or order[:k].tolist()
+        y_nb = y_train[nb].to(dev).float()
+        best = None
+        for i0 in order[:k].tolist():
+            info = self._prefit_one(y_train, i0)
+            with torch.no_grad():
+                yb = self.response(self.theta0[None], self.port[None], self.df0[None], self.log_fbw[None])[0]
+                score = float(((yb[None] - y_nb) ** 2).mean())
+            info['neighbors_mse'] = score
+            if best is None or score < best[0]:
+                best = (score, info, {n: b.detach().clone() for n, b in
+                                      [('theta0', self.theta0), ('port', self.port), ('df0', self.df0),
+                                       ('log_fbw', self.log_fbw), ('f0_ref', self.f0_ref), ('fbw_ref', self.fbw_ref)]})
+        with torch.no_grad():
+            for n, v in best[2].items():
+                getattr(self, n).copy_(v)
+        best[1]['prefit_candidates'] = k
+        return best[1]
+
+    def _prefit_one(self, y_train: torch.Tensor, i0: int) -> dict:
+        dev = self.theta0.device
         y = y_train[i0].to(dev).float()
         yd = y.double()
         sd = [torch.complex(yd[:, 2 * c], yd[:, 2 * c + 1]) for c in range(3)]      # S11, S21, S22

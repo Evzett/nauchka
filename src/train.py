@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 MODEL_KEYS = ('K', 'width', 'depth', 'dropout', 'act', 'p', 'trunk_width', 'trunk_depth', 'ff_kind', 'ff_n',
               'ff_sigma', 'ff_max', 'ff_learnable', 'channels', 'n_up', 'blocks_per_stage', 'n_poles',
-              'residual_rank', 'sigma0', 'alpha', 'cm_scale', 'prefit_steps', 'prefit_starts_steps',
+              'residual_rank', 'sigma0', 'alpha', 'cm_scale', 'prefit_steps', 'prefit_starts_steps', 'prefit_candidates',
               'solve_dtype', 'gp_opt_n', 'gp_restarts')
 
 
@@ -292,7 +292,7 @@ def build_parser() -> argparse.ArgumentParser:
                      ('trunk_width', int), ('trunk_depth', int), ('ff_n', int), ('ff_sigma', float),
                      ('ff_max', float), ('channels', int), ('n_up', int), ('blocks_per_stage', int),
                      ('n_poles', int), ('residual_rank', int), ('sigma0', float), ('alpha', float),
-                     ('cm_scale', float), ('prefit_steps', int), ('prefit_starts_steps', int),
+                     ('cm_scale', float), ('prefit_steps', int), ('prefit_starts_steps', int), ('prefit_candidates', int),
                      ('gp_opt_n', int), ('gp_restarts', int)):
         p.add_argument('--' + key.replace('_', '-'), dest=key, type=typ, default=None)
     p.add_argument('--act', choices=('silu', 'gelu'), default=None)
