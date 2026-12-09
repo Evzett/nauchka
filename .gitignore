@@ -12,3 +12,4 @@ preds*/
 .ipynb_checkpoints/
 .venv-cuda/
 .wheels/
+!weights/**/*.pt

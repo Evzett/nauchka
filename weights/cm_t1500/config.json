@@ -2,14 +2,14 @@
   "self_check": false,
   "model": "cm_residual",
   "name": "t1500_cm150",
-  "out": "C:\\Users\\claude-worker\\working\\hacks\\научка\\surrogate\\runs",
+  "out": "runs",
   "cache": "data/cache",
-  "splits": "data/cache/splits_test1500.json",
+  "splits": "splits.json",
   "synthetic": 0,
   "synthetic_seed": 0,
   "folds": "all",
   "n_folds": 5,
-  "test_frac": 0.1,
+  "test_frac": 0.25,
   "split_seed": 42,
   "seed": 0,
   "device": "cuda",
@@ -63,5 +63,6 @@
   "device_used": "cuda",
   "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
   "torch": "2.14.1+cu126",
-  "numpy": "2.5.5"
+  "numpy": "2.5.5",
+  "n_test": 1500
 }

@@ -210,6 +210,13 @@ def run(args, log=print) -> dict:
     cfg_dump = {**vars(args), 'data': data_cfg, 'device_used': str(device),
                 'gpu': torch.cuda.get_device_name(0) if device.type == 'cuda' else None,
                 'torch': torch.__version__, 'numpy': np.__version__}
+    # параметры сплита — из реально использованного файла, а не из аргументов по умолчанию
+    # (при --splits аргументы --test-frac/--n-folds/--split-seed не применяются)
+    cfg_dump.update({'test_frac': splits['test_frac'], 'n_folds': splits['n_folds'], 'split_seed': splits['seed'],
+                     'splits': str(split_path) if split_path else None,
+                     'n_test': int(sum(1 for v in splits['fold_id'] if v < 0))})
+    if split_path is not None:   # прогон самодостаточен: API и «Сверка» берут тест из папки прогона
+        (out / 'splits.json').write_text(json.dumps(splits), encoding='utf-8')
     (out / 'config.json').write_text(json.dumps(cfg_dump, ensure_ascii=False, indent=2), encoding='utf-8')
 
     folds = list(range(splits['n_folds'])) if args.folds == 'all' else [int(v) for v in args.folds.split(',')]
