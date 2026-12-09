@@ -1,6 +1,6 @@
 """Замер скорости прогноза на CPU и GPU (NAUC-12): 1 вариант и пакет из 1000.
 
-    python -m src.bench --run runs/cm --out reports/bench.json
+    python -m src.bench --run runs/cm --out reports/speed.json
     python -m src.bench --ensemble reports/ensemble.json --devices cpu cuda --batch 1000
 
 Методика (раздел 4.3 приложения кейса):
@@ -131,7 +131,7 @@ def main(argv=None):
     p.add_argument('--repeats', type=int, default=200)
     p.add_argument('--batch', type=int, default=1000)
     p.add_argument('--batch-repeats', type=int, default=5)
-    p.add_argument('--out', type=Path, default=Path('reports/bench.json'))
+    p.add_argument('--out', type=Path, default=Path('reports/speed.json'))
     a = p.parse_args(argv)
     if a.ensemble:
         e = json.loads(Path(a.ensemble).read_text(encoding='utf-8'))

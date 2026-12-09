@@ -21,6 +21,7 @@
     preds.npy      (N, 2001, 2, 2) complex128, S12 = S21, исходный масштаб, порядок вариантов = порядок входа;
     preds.npz      s, f_hz, x_mm, ids;
     s2p/           (--write-s2p) по файлу на вариант, имена = id варианта;
+    splits.json    (--splits) состав train/val/test, seed — для комплекта сдачи;
     report.json    проверки, число успешно обработанных вариантов, время, устройство, коммит, SHA-256
                    ответа и чекпоинтов.
 
@@ -169,7 +170,7 @@ class Checks:
 # ----------------------------------------------------------------------------- основной сценарий
 def run(runs, weights, geometry: Path, out: Path, freq: Path | None = None, freq_unit: str = 'auto',
         device: str = 'auto', write_s2p_files: bool = False, allow_out_of_range: bool = False,
-        expected_n: int | None = None, truth: Path | None = None) -> dict:
+        expected_n: int | None = None, truth: Path | None = None, splits: Path | None = None) -> dict:
     t_all = time.perf_counter()
     ck = Checks()
     print(f'Вход: {geometry}')
@@ -268,8 +269,19 @@ def run(runs, weights, geometry: Path, out: Path, freq: Path | None = None, freq
         ck(np.allclose(xr, x[0], atol=1e-12) and np.abs(sr - s[0]).max() < 1e-9,
            f'.s2p ({n} файлов) читаются case01_reference.read_sample и совпадают с preds.npy')
 
+    split_info = None
+    if splits is not None:                    # состав train/val/test для комплекта сдачи (чек-лист 1.6, 4.5)
+        import shutil
+        shutil.copyfile(splits, out / 'splits.json')
+        sp = json.loads((out / 'splits.json').read_text(encoding='utf-8'))
+        fid = np.asarray(sp['fold_id'])
+        split_info = {'file': 'splits.json', 'source': str(splits), 'sha256': sha256(out / 'splits.json'),
+                      'n': sp['n'], 'n_test': int((fid < 0).sum()), 'n_folds': sp['n_folds'], 'seed': sp['seed'],
+                      'note': 'fold_id[i] = номер фолда варианта i кэша (порядок = сортировка имён .s2p), -1 = '
+                              'внутренний тест; модель фолда k обучена с seed + k'}
+        ck(True, f'splits.json скопирован в ответ (тест {split_info["n_test"]}, фолдов {sp["n_folds"]}, seed {sp["seed"]})')
     info = {
-        'input': str(geometry), 'geometry_source': src, 'freq': f_info, 'n_input': n, 'n_ok': n_ok,
+        'input': str(geometry), 'splits': split_info, 'geometry_source': src, 'freq': f_info, 'n_input': n, 'n_ok': n_ok,
         'n_retried_on_cpu': n_retry, 'ids_first': ids[:5],
         'output': {'preds.npy': {'shape': list(s.shape), 'dtype': str(s.dtype), 'sha256': sha256(out / 'preds.npy')},
                    'preds.npz': {'keys': ['s', 'f_hz', 'x_mm', 'ids', 'parameter_names']},
@@ -351,6 +363,7 @@ def main(argv=None):
     p.add_argument('--expected-n', type=int, default=None, help='например 1000 для закрытой выборки')
     p.add_argument('--allow-out-of-range', action='store_true', help='не падать на размерах вне база ±0,05 мм')
     p.add_argument('--truth', type=Path, default=None, help='npz с s (N,2001,2,2) — для репетиции на своём тесте')
+    p.add_argument('--splits', type=Path, default=None, help='data/cache/splits.json — положить в комплект сдачи')
     a = p.parse_args(argv)
     if a.ensemble:
         e = json.loads(Path(a.ensemble).read_text(encoding='utf-8'))
@@ -358,7 +371,7 @@ def main(argv=None):
     else:
         runs, weights = a.run, None
     info = run(runs, weights, a.geometry, a.out, a.freq, a.freq_unit, a.device, a.write_s2p,
-               a.allow_out_of_range, a.expected_n, a.truth)
+               a.allow_out_of_range, a.expected_n, a.truth, a.splits)
     return 0 if info['all_ok'] else 1
 
 

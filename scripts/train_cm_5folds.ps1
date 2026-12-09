@@ -54,6 +54,6 @@ Write-Host "=== обучение: $([math]::Round(((Get-Date) - $t0).TotalMinute
 
 $rc = Invoke-Logged "logs\${Name}_eval.log" @("-m", "src.evaluate", "--runs", "runs\$Name", "--ensemble", "--out", "reports\$Name")
 if ($rc -ne 0) { throw "evaluate упал, см. logs\${Name}_eval.log" }
-$rc = Invoke-Logged "logs\${Name}_bench.log" @("-m", "src.bench", "--run", "runs\$Name", "--out", "reports\$Name\bench.json")
+$rc = Invoke-Logged "logs\${Name}_bench.log" @("-m", "src.bench", "--run", "runs\$Name", "--out", "reports\$Name\speed.json")
 if ($rc -ne 0) { throw "bench упал, см. logs\${Name}_bench.log" }
 Write-Host "=== готово: runs\$Name, reports\$Name, logs\$Name*.log"

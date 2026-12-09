@@ -4,10 +4,7 @@
 """
 from __future__ import annotations
 
-import io
 import json
-import zipfile
-from argparse import Namespace
 from pathlib import Path
 
 import numpy as np
@@ -43,69 +40,110 @@ def _x(n, seed=0):
     return D.BASE + np.random.default_rng(seed).uniform(-D.DX, D.DX, (n, 17))
 
 
-# ----------------------------------------------------------------------------- API
+# ----------------------------------------------------------------------------- API (контракт docs/INTERFACE.md)
 @pytest.fixture(scope='session')
-def client(predictor):
+def cache_dir(tmp_path_factory) -> Path:
+    """Кэш с теми же 200 синтетическими вариантами, на которых обучен run_dir: для /api/samples."""
+    d = tmp_path_factory.mktemp('cache')
+    ds = D.make_synthetic(200, seed=0)
+    np.save(d / 'X.npy', ds['X'])
+    np.save(d / 'Y.npy', ds['Y'])
+    np.save(d / 'f.npy', ds['f'])
+    (d / 'meta.json').write_text(json.dumps({'files': [f'sample_{i:05d}.s2p' for i in range(200)]}))
+    return d
+
+
+@pytest.fixture(scope='session')
+def client(predictor, run_dir, cache_dir):
     from fastapi.testclient import TestClient
     from src.service import create_app
-    with TestClient(create_app(predictor, {'runs': ['test']})) as c:
+    with TestClient(create_app(predictor, {'runs': [str(run_dir)], 'weights': None}, cache=cache_dir)) as c:
         yield c
 
 
-def test_health_info(client):
-    h = client.get('/health').json()
-    assert h['status'] == 'ok' and h['n_models'] == 5
-    i = client.get('/info').json()
-    assert i['parameter_names'] == list(ref.PARAMETER_NAMES) and i['n_frequencies'] == 2001
+def _c(pairs):
+    a = np.asarray(pairs)
+    return a[..., 0] + 1j * a[..., 1]
+
+
+def test_health_meta(client):
+    assert client.get('/health').json()['n_models'] == 5
+    m = client.get('/api/meta').json()
+    assert [p['name'] for p in m['params']] == list(ref.PARAMETER_NAMES)
+    assert m['params'][0]['max'] == pytest.approx(D.BASE[0] + 0.05) and len(m['f_hz']) == 2001
+    assert m['model']['names'] == ['svd_ridge'] and m['metrics']['test']['r2'] is not None
 
 
 def test_predict_matches_predictor(client, predictor):
     x = _x(3)
-    r = client.post('/predict', json={'x_mm': x.tolist()}).json()
+    r = client.post('/api/predict', json={'x': x.tolist()}).json()
     s = predictor.predict(x)
-    assert r['n'] == 3 and len(r['f_hz']) == 2001
-    for n, item in enumerate(r['results']):
-        for key, (i, j) in {'S11': (0, 0), 'S21': (1, 0), 'S12': (0, 1), 'S22': (1, 1)}.items():
-            got = np.asarray(item[key]['re']) + 1j * np.asarray(item[key]['im'])
-            assert np.allclose(got, s[n, :, i, j], atol=1e-12)
-        assert item['S12'] == item['S21']
+    assert np.asarray(r['s11']).shape == (3, 2001, 2)
+    for key, (i, j) in {'s11': (0, 0), 's21': (1, 0), 's22': (1, 1)}.items():
+        assert np.allclose(_c(r[key]), s[..., i, j], atol=1e-12)
+    assert r['out_of_range'] == [False] * 3 and r['ms'] > 0 and 'spread_db' not in r
 
 
-def test_predict_by_names_any_order(client):
-    x = _x(1, seed=3)[0]
-    names = list(ref.PARAMETER_NAMES)
-    params = {n: float(x[i]) for i, n in reversed(list(enumerate(names)))}
-    a = client.post('/predict', json={'params': [params], 'include_freq': False}).json()
-    b = client.post('/predict', json={'x_mm': [x.tolist()], 'include_freq': False}).json()
-    assert a['results'] == b['results'] and 'f_hz' not in a
+def test_predict_single_vector_and_spread(client, predictor):
+    x = _x(1, seed=4)[0]
+    r = client.post('/api/predict', json={'x': x.tolist(), 'spread': True}).json()
+    assert np.allclose(_c(r['s21'])[0], predictor.predict(x[None])[0, :, 1, 0], atol=1e-12)
+    sp = np.asarray(r['spread_db'])
+    assert sp.shape == (1, 3, 2001) and (sp >= 0).all() and sp.max() > 0
 
 
-def test_predict_db_format(client):
-    r = client.post('/predict', json={'x_mm': [D.BASE.tolist()], 'format': 'db'}).json()
-    assert set(r['results'][0]['S21']) == {'db', 'phase_deg'}
+def test_predict_out_of_range_flagged_not_rejected(client):
+    x = D.BASE.copy()
+    x[0] += 0.08
+    r = client.post('/api/predict', json={'x': [x.tolist(), D.BASE.tolist()]})
+    assert r.status_code == 200
+    assert r.json()['out_of_range'] == [True, False] and r.json()['out_of_range_params'][0] == ['cavity_l1']
 
 
 @pytest.mark.parametrize('body', [
-    {'x_mm': [[1.0] * 17]},                                   # вне диапазона
-    {'x_mm': [D.BASE.tolist()[:16]]},                          # 16 параметров
-    {'params': [{'cavity_l1': 15.2}]},                         # не все имена
-    {},                                                        # пусто
-    {'x_mm': [D.BASE.tolist()], 'params': [{}]},               # оба поля
+    {'x': D.BASE.tolist()[:16]},
+    {'x': [[1.0] * 17] * 1001},
+    {},
 ])
 def test_predict_rejects_bad_input(client, body):
-    assert client.post('/predict', json=body).status_code == 422
+    assert client.post('/api/predict', json=body).status_code == 422
 
 
 def test_predict_s2p_roundtrip(client, tmp_path, predictor):
-    x = _x(2, seed=5)
-    one = client.post('/predict/s2p', json={'x_mm': [x[0].tolist()]})
-    assert one.status_code == 200 and one.headers['content-type'].startswith('text/plain')
+    x = _x(1, seed=5)[0]
+    r = client.post('/api/predict.s2p', json={'x': x.tolist()})
+    assert r.status_code == 200 and r.headers['content-type'].startswith('text/plain')
     p = tmp_path / 'one.s2p'
-    p.write_bytes(one.content)
+    p.write_bytes(r.content)
     xr, fr, sr = ref.read_sample(p)
-    assert np.allclose(xr, x[0], atol=1e-12) and np.abs(sr - predictor.predict(x[:1])[0]).max() < 1e-9
-    many = client.post('/predict/s2p', json={'x_mm': x.tolist()})
-    assert sorted(zipfile.ZipFile(io.BytesIO(many.content)).namelist()) == ['pred_00000.s2p', 'pred_00001.s2p']
+    assert np.allclose(xr, x, atol=1e-12) and np.abs(sr - predictor.predict(x[None])[0]).max() < 1e-9
+
+
+def test_samples(client, predictor):
+    best, worst = client.get('/api/samples/best').json(), client.get('/api/samples/worst').json()
+    med = client.get('/api/samples/median').json()
+    assert best['sq_err'] <= med['sq_err'] <= worst['sq_err'] and worst['rank'] == worst['n_test'] - 1
+    one = client.get('/api/samples/0').json()
+    assert np.allclose(_c(one['s_pred']['s21']), predictor.predict(np.asarray([one['x']]))[0, :, 1, 0], atol=1e-9)
+    assert client.get('/api/samples/99999').status_code == 404
+
+
+def test_compare(client, tmp_path, predictor):
+    from src.checkdata import write_fake_s2p
+    X, S = write_fake_s2p(tmp_path / 'up', 1, seed=9)
+    content = (tmp_path / 'up' / 'sample_00000.s2p').read_bytes()
+    r = client.post('/api/compare', files={'file': ('a.s2p', content)}).json()
+    assert np.allclose(r['x'], X[0]) and np.allclose(_c(r['s_true']['s21']), S[0, :, 1, 0], atol=1e-12)
+    assert len(r['error']['s21']) == 2001 and r['magnitude_mae'] > 0
+    bad = client.post('/api/compare', files={'file': ('b.s2p', b'garbage')})
+    assert bad.status_code == 422
+
+
+def test_sensitivity_and_stubs(client):
+    r = client.post('/api/sensitivity', json={'x': D.BASE.tolist()}).json()
+    assert np.asarray(r['matrix']).shape == (17, 2001) and np.isfinite(r['matrix']).all()
+    assert client.post('/api/coupling', json={'x': D.BASE.tolist()}).status_code == 501   # ridge: матрицы нет
+    assert client.post('/api/tolerance', json={}).status_code == 501
 
 
 # ----------------------------------------------------------------------------- закрытая выборка
@@ -136,8 +174,10 @@ def test_closed_set_end_to_end(tmp_path, run_dir, predictor):
     x = _x(50, seed=11)
     _write_inputs(tmp_path, x)
     out = tmp_path / 'sub'
+    (tmp_path / 'splits.json').write_text(json.dumps(D.make_splits(6000)))
     rc = closed_main(['--run', str(run_dir), '--geometry', str(tmp_path / 'geom.csv'), '--freq', str(tmp_path / 'freq.txt'),
-                      '--out', str(out), '--device', 'cpu', '--expected-n', '50', '--write-s2p'])
+                      '--out', str(out), '--device', 'cpu', '--expected-n', '50', '--write-s2p',
+                      '--splits', str(tmp_path / 'splits.json')])
     assert rc == 0
     s = np.load(out / 'preds.npy')
     assert s.shape == (50, 2001, 2, 2) and s.dtype == np.complex128 and np.isfinite(s).all()
@@ -145,6 +185,7 @@ def test_closed_set_end_to_end(tmp_path, run_dir, predictor):
     rep = json.loads((out / 'report.json').read_text(encoding='utf-8'))
     assert rep['all_ok'] and rep['n_ok'] == 50 and len(list((out / 's2p').glob('*.s2p'))) == 50
     assert (out / 's2p' / 'v0.s2p').exists()
+    assert rep['splits']['n_test'] == 600 and (out / 'splits.json').exists()
 
 
 def test_closed_set_refuses_bad_input(tmp_path, run_dir):

@@ -47,6 +47,25 @@ class Predictor:
         return cls(members, device)
 
     @torch.no_grad()
+    def predict_members(self, x_mm: np.ndarray, bs: int = 256, check_bounds: bool = True) -> np.ndarray:
+        """Прогноз каждой модели отдельно: (M, N, F, 6) float64 — для полосы разброса по фолдам."""
+        xn = D.normalize_x(x_mm, check_bounds=check_bounds)
+        out = np.empty((len(self.members), len(xn), D.N_FREQ, D.N_CH), dtype=np.float64)
+        for k, (model, _w) in enumerate(self.members):
+            feats = D.make_features(xn, model.meta['features'])
+            if isinstance(model, SVDRegressor):
+                out[k] = D.decode_target(model.predict(feats), model.meta['target_mode'])
+            else:
+                xt = torch.as_tensor(feats, dtype=torch.float32, device=self.device)
+                out[k] = torch.cat([D.decode_target(model(xt[i:i + bs]), model.meta['target_mode'])
+                                    for i in range(0, len(xt), bs)]).cpu().numpy()
+        return out
+
+    @property
+    def weights(self) -> np.ndarray:
+        return np.asarray([w for _, w in self.members], dtype=np.float64)
+
+    @torch.no_grad()
     def predict_channels(self, x_mm: np.ndarray, bs: int = 256, check_bounds: bool = True) -> np.ndarray:
         # bs = 256: у cm_residual на пакет приходится bs×2001 систем 12×12 complex64 (~0.6 ГБ на A при 256),
         # при 1024 пик памяти > 4 ГБ — на 8-гигабайтной карте рядом с обучением не помещается.

@@ -53,50 +53,68 @@ powershell -ExecutionPolicy Bypass -File scripts\train_cm_5folds.ps1 -Synthetic 
 по фолдам текущего запуска. Если запускать фолды отдельными процессами с одним `--name`, эти файлы перезапишет
 последний фолд, и ансамбль в `evaluate.py` посчитается неверно.
 
-## 4. Сервис прогноза (`src/service.py`)
+## 4. API «Лаборатории фильтра» (`src/service.py`)
+
+Реализует контракт из [docs/INTERFACE.md](INTERFACE.md), раздел «API».
 
 ```powershell
-$env:NAUC_RUNS = "runs\cm"                 # или $env:NAUC_ENSEMBLE = "reports\cm\ensemble.json"
-$env:NAUC_DEVICE = "cuda"                  # auto | cpu | cuda
+$env:NAUC_ENSEMBLE = "reports\cm\ensemble.json"   # или $env:NAUC_RUNS = "runs\cm"
+$env:NAUC_DEVICE = "cuda"                          # auto | cpu | cuda
+$env:NAUC_CACHE = "data\cache"                     # нужен только экрану «Сверка» (/api/samples)
 .venv-cuda\Scripts\python -m uvicorn src.service:app --host 127.0.0.1 --port 8000
 ```
 
-Документация Swagger доступна на `http://127.0.0.1:8000/docs`.
+Swagger: `http://127.0.0.1:8000/docs`. Размеры — в мм в порядке `PARAMETER_NAMES`, комплексные значения — пары `[re, im]`.
 
-| Метод | Путь | Что делает |
-| --- | --- | --- |
-| GET | `/health` | модель загружена, устройство, число моделей, коммит |
-| GET | `/info` | имена и порядок 17 параметров, база, допуск, сетка частот, формат ответа |
-| POST | `/predict` | JSON с S11, S21, S12, S22 на 2001 точке (`format: "ri"` — Re/Im, `"db"` — дБ и фаза) |
-| POST | `/predict/s2p` | Touchstone .s2p для 1 варианта или .zip для нескольких |
+| Метод | Путь | Запрос | Ответ | Статус |
+| --- | --- | --- | --- | --- |
+| GET | `/api/meta` | — | `params` (name, base, min, max), `f_hz`, `model`, `device`, `gpu`, `metrics` (тест из `summary.json`) | готово |
+| POST | `/api/predict` | `{"x": [17] или [[17]…], "spread": true}` | `s11`, `s21`, `s22` (N×2001×2), `spread_db` (N×3×2001), `ms`, `out_of_range` (N), `out_of_range_params` | готово |
+| POST | `/api/predict.s2p` | `{"x": [17]}` | файл .s2p (формат набора, читается `read_sample`) | готово |
+| GET | `/api/samples/{i}`, `/best`, `/median`, `/worst` | — | `x`, `s_true`, `s_pred`, `r2`, `magnitude_mae`, `sq_err`, `rank`, `sample_id`, `file` | готово, нужен `NAUC_CACHE` |
+| POST | `/api/compare` | multipart: `file` = .s2p, опционально `x` (JSON) | `s_true`, `s_pred`, `error` (\|Δ\|S\|\|), `error_db`, метрики | готово |
+| POST | `/api/sensitivity` | `{"x": [17]}` | `matrix` 17×2001: ∂\|S21\|дБ/∂размер, дБ/мм | готово (центральная разность, шаг 2 мкм) |
+| POST | `/api/coupling` | `{"x": [17]}` | `M` 12×12, `R1`, `R2`, `f0_ghz`, `fbw` | готово для `cm_residual` |
+| POST | `/api/tolerance` | `{"x0", "delta_mm", "n", "mask"}` | — | 501: ждёт модельную часть NAUC-23 (Миша) |
+| POST | `/api/inverse` | `{"target", "mode", "starts"}` | — | 501: ждёт модельную часть NAUC-23 (Миша) |
+| GET | `/health` | — | статус, устройство, число моделей, коммит | готово |
 
-Вход: 1…1000 вариантов (`NAUC_MAX_BATCH`), размеры в мм. Каждый размер должен быть в пределах база ±0,05 мм,
-иначе сервис вернёт 422 с именами параметров вне диапазона.
+Решения, которые стоит знать фронтенду (Егор, NAUC-13):
+- **Вне ±0,05 мм** прогноз выдаётся, но вариант помечается в `out_of_range`, а нарушающие размеры перечислены
+  в `out_of_range_params`. Так требует экран «Конструктор» (предупреждение, а не блокировка). Ошибку 422 вызывают
+  только неверная форма, NaN/Inf и пакет больше 1000. Закрытая выборка проверяет диапазон жёстко.
+- **`spread_db`** — СКО \|S\| в дБ по моделям ансамбля (фолдам), порядок S11, S21, S22. Полоса на графике:
+  `|S|дБ ± spread_db`.
+- **`r2` в `/api/samples` и `/api/compare`** считается по 2001 частоте одного варианта. Официальный R² определён
+  только по выборке, для одного варианта `case01_reference` возвращает `None`. R² всего теста отдаётся
+  в `test_metrics`.
+- **`/api/coupling`** возвращает матрицу одной модели ансамбля (с наибольшим весом). У разных фолдов могут
+  отличаться знаки перекрёстных связей, поэтому их матрицы не усредняются.
 
 ```powershell
-# по порядку PARAMETER_NAMES
-curl.exe -s -X POST http://127.0.0.1:8000/predict -H "Content-Type: application/json" `
-  -d '{\"x_mm\": [[15.1984,16.8424,17.1034,17.2674,17.1291,17.5979,8.82,5.60,5.20,5.08,4.93,4.62,4.80,4.44,6.58,3.66,3.97]], \"include_freq\": false}'
+curl.exe -s -X POST http://127.0.0.1:8000/api/predict -H "Content-Type: application/json" `
+  -d '{\"x\": [15.1984,16.8424,17.1034,17.2674,17.1291,17.5979,8.82,5.60,5.20,5.08,4.93,4.62,4.80,4.44,6.58,3.66,3.97], \"spread\": true}'
 ```
 
 ```python
-import httpx
-names = httpx.get('http://127.0.0.1:8000/info').json()['parameter_names']
-params = dict(zip(names, [15.1984, 16.8424, 17.1034, 17.2674, 17.1291, 17.5979,
-                          8.82, 5.60, 5.20, 5.08, 4.93, 4.62, 4.80, 4.44, 6.58, 3.66, 3.97]))
-r = httpx.post('http://127.0.0.1:8000/predict', json={'params': [params], 'format': 'db'}).json()
-s21_db = r['results'][0]['S21']['db']               # 2001 значение
-open('pred.s2p', 'wb').write(httpx.post('http://127.0.0.1:8000/predict/s2p', json={'params': [params]}).content)
+import httpx, numpy as np
+api = 'http://127.0.0.1:8000/api'
+meta = httpx.get(f'{api}/meta').json()
+x = [p['base'] for p in meta['params']]
+r = httpx.post(f'{api}/predict', json={'x': x, 'spread': True}).json()
+s21 = np.array(r['s21'])[0]                          # (2001, 2): re, im
+s21_db = 20 * np.log10(np.hypot(s21[:, 0], s21[:, 1]))
+open('pred.s2p', 'wb').write(httpx.post(f'{api}/predict.s2p', json={'x': x}).content)
+worst = httpx.get(f'{api}/samples/worst').json()
 ```
 
-Ответ `/predict`: `n`, `elapsed_ms` (время прогноза без HTTP), `device`, `parameter_names`, `x_mm`, `f_hz` (Гц),
-`results[i].S11|S21|S12|S22.{re,im}`. S12 = S21. Файл `.s2p` записан в формате набора (`# GHz S RI R 50.0`)
-и читается `case01_reference.read_sample`.
+Проверено на GPU с моделью `cm_residual` (5 фолдов, синтетика): `/api/predict` со `spread` — 20 мс прогноз,
+44 мс с HTTP и JSON; `/api/sensitivity` — 45 мс (34 прогноза); `/api/coupling` даёт M 12×12, f0 = 12,730 ГГц.
 
 ## 5. Замер скорости (`src/bench.py`)
 
 ```powershell
-.venv-cuda\Scripts\python -m src.bench --run runs\cm --devices cpu cuda --batch 1000 --out reports\cm\bench.json
+.venv-cuda\Scripts\python -m src.bench --run runs\cm --devices cpu cuda --batch 1000 --out reports\cm\speed.json
 ```
 
 Методика (раздел 4.3 приложения):
@@ -109,7 +127,7 @@ open('pred.s2p', 'wb').write(httpx.post('http://127.0.0.1:8000/predict/s2p', jso
 - сравнение — с 5 минутами на один электродинамический расчёт (i9-14900KF, данные куратора). 1000 вариантов в
   симуляторе ≈ 83 часа.
 
-Результаты пишутся в `bench.json` и `bench.md` (таблица для слайда).
+Результаты пишутся в `reports\\<run>\\speed.json` и `speed.md` (таблица для слайда и отчёта, чек-лист 3.6).
 
 **Замер на ноутбуке Артёма** (09.12): `cm_residual`, ансамбль 5 фолдов, все 5 моделей в каждом вызове.
 Модель обучена на синтетике (2000 вариантов, 20 эпох). Время прогноза от весов не зависит — только от архитектуры;
@@ -134,7 +152,8 @@ open('pred.s2p', 'wb').write(httpx.post('http://127.0.0.1:8000/predict/s2p', jso
 
 ```powershell
 .venv-cuda\Scripts\python -m src.closed_set --ensemble reports\cm\ensemble.json `
-    --geometry closed_geometry.csv --freq closed_freq.txt --expected-n 1000 --out submission --write-s2p
+    --geometry closed_geometry.csv --freq closed_freq.txt --expected-n 1000 --out submission --write-s2p `
+    --splits data\cache\splits.json
 ```
 
 **Вход геометрии.** Принимаются:
@@ -163,6 +182,7 @@ open('pred.s2p', 'wb').write(httpx.post('http://127.0.0.1:8000/predict/s2p', jso
   `s[n,k,1,1]` = S22. Порядок вариантов совпадает с порядком входа;
 - `preds.npz` — `s`, `f_hz` (Гц), `x_mm`, `ids`;
 - `s2p\<id>.s2p` — с флагом `--write-s2p`;
+- `splits.json` — с флагом `--splits`: состав train/val/test и seed, в комплект сдачи (чек-лист 1.6, 4.5);
 - `report.json` — все проверки, `n_ok`/`n_input`, время, устройство, версии, коммит и тег, SHA-256 ответа
   и каждого чекпоинта.
 
@@ -193,8 +213,10 @@ git push origin closed-v1
 .venv-cuda\Scripts\python -m pytest tests -q
 ```
 
-14 тестов на маленькой модели (SVD + Ridge на синтетике, несколько секунд):
-- API: ответы совпадают с `Predictor`, параметры по именам в любом порядке, ошибки 422, .s2p и .zip;
+Тесты на маленькой модели (SVD + Ridge на синтетике, ~10 с):
+- API по контракту: `meta`, `predict` (совпадает с `Predictor`, `spread`, `out_of_range`, 422), `.s2p` читается
+  `read_sample`, `samples` best ≤ median ≤ worst, `compare` с загрузкой файла, `sensitivity`, 501 для заглушек;
+- независимый валидатор ответа — отдельная задача NAUC-34 (Антон), здесь его нет намеренно;
 - закрытая выборка: форматы входа дают одинаковую геометрию, весь сценарий от CSV до `preds.npy` и `.s2p`,
   отказ при размерах вне диапазона, перевёрнутой сетке, перепутанных столбцах и неверном N;
 - `checkdata` на сгенерированных .s2p.
