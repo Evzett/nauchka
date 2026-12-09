@@ -7,11 +7,11 @@
 
 ---
 
-## Этап 1. Пре-приёмка ядра: веса `weights/cm_t1500/`, API `src/service.py` и `src/closed_set.py` (Д1, 09.12, коммит `cc544de`)
+## Этап 1. Пре-приёмка ядра: финальные 5 фолдов `weights/cm_t1500/`, API `src/service.py` и `src/closed_set.py` (Д1, 09.12, коммиты `cc544de` → `0362cf6`)
 
 | ID | Объект проверки | Что проверено | Результат | Подтверждение / примечание |
 | --- | --- | --- | --- | --- |
-| **A-1** | Веса `weights/cm_t1500/` (`NAUC-19`) | Наличие `fold0/model.pt` (6.48 МБ), `config.json`, `fold0/metrics.json`, `splits.json`, `README.md`; совпадение SHA-256 `6d76a400…18132c10` | **PASS** *(фолд 0)* | SHA-256 пересчитан локально — совпал; фолды 1–4 проверить после добавления |
+| **A-1** | Финальные веса `weights/cm_t1500/` (`NAUC-19`, `0362cf6`) | Все 5 фолдов `fold0..4/model.pt` (`5 × 6.48 МБ ≈ 30.9 МиБ`), `summary.json` (ансамбль: **R² = 0.99897, MAE = 0.00179**), `config.json` (`test_frac: 0.25, n_test: 1500`), `splits.json`, `README.md`; пересчёт SHA-256 всех 5 файлов | **PASS** *(все 5 фолдов!)* | Все 5 SHA-256 совпали (`6d76a400`, `aa6e3df3`, `7a3f2e6a`, `6a24cf42`, `1738e0a8`); 1500 вариантов без `NaN/Inf` |
 | **A-2** | Неизменность `case01_reference.py` | Совпадение с эталонным скриптом организатора из архива приложения | **PASS** | Перепроверить перед финальным тегом `closed-v1` |
 | **A-3** | API контракт (`src/service.py`, `NAUC-12`) | `GET /health`, `GET /api/meta`, `POST /api/predict` (`spread_db` взвешен, `out_of_range`), `POST /api/predict.s2p`, `GET /api/samples/*` (`resolve_splits` по сплиту модели), `POST /api/compare` (422 на битый `.s2p`), `POST /api/sensitivity`, `POST /api/coupling`, CORS для `localhost`/`127.0.0.1` | **PASS** *(7 из 9)* | Все замечания аудита Д1 закрыты в PR #2 (`cc544de`), 19 автотестов (`tests/test_inference.py`); `/api/tolerance` и `/api/inverse` возвращают `501` — ждут `NAUC-23` (Миша) |
 | **A-4** | Физичность реальных весов (`weights/cm_t1500`) | Знаки перекрёстных связей (`4–9`, `3–10` < 0; `5–8`, `2–11` > 0), `f₀ = 12.731 ГГц`, `|S21| max = −6.2 дБ`, `0 %` нарушений пассивности обоих портов на 1000 вариантах | **PASS** | Подтверждено прогоном в `docs/INFERENCE.md` (`cc544de`) |
@@ -59,6 +59,6 @@
 | # | Дата | Компонент / файл | Описание | Статус |
 | --- | --- | --- | --- | --- |
 | 1 | 09.12 | `src/service.py`, `src/closed_set.py`, `README.md` | Аудит Д1: CORS, 422 на битый `.s2p`, взвешенный `spread_db`, `resolve_splits`, метрики `fold*/metrics.json`, пассивность обоих портов, `--allow-out-of-range`, `< 1 мс` в README | **Закрыто** в PR #2 (`cc544de`) |
-| 2 | 09.12 | `weights/cm_t1500/config.json:12` | Записано `"test_frac": 0.1` при реальном сплите `splits.json` `0.25` (1500 тест) — риск опечатки в отчёте `NAUC-22` | **К учёту** (не блокер, помнить в `NAUC-22`) |
+| 2 | 09.12 | `weights/cm_t1500/config.json`, `summary.json`, `.gitignore` | Исправлено `"test_frac": 0.25`, `n_test: 1500`, добавлены `summary.json` для `/api/meta` и `!weights/**/*.pt` | **Закрыто** в коммите `73d3675` |
 | 3 | 09.12 | `src/service.py:294, 327, 344` | В `/api/predict.s2p`, `/api/compare`, `/api/sensitivity` возможный `ValueError` при `NaN` в `channels_to_s` не обёрнут в `HTTPException(500, ...)` | **Минор** (в реальных весах `NaN` нет) |
 | 4 | 09.12 | `docs/INFERENCE.md:75, 172` | Опечатки в документации: `error (|Δ|S||)` вместо комплексной `|S_pred - S_true|` и `/predict` вместо `/api/predict` | **Минор** |
