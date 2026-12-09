@@ -91,6 +91,20 @@ python -m src.predict --ensemble reports/ensemble.json --input geometry.csv --ou
 python -m src.predict --run runs/svd_k128 --benchmark
 ```
 
+## Инференс, API и закрытая проверка
+
+Подробности — в [docs/INFERENCE.md](docs/INFERENCE.md).
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\setup_cuda.ps1          # .venv-cuda, сборка torch по драйверу
+.venv-cuda\Scripts\python -m src.checkdata --raw путь\к\s2p              # проверка .s2p -> data\cache
+powershell -ExecutionPolicy Bypass -File scripts\train_cm_5folds.ps1     # 5 фолдов на GPU + ансамбль + замер
+$env:NAUC_RUNS="runs\cm"; .venv-cuda\Scripts\python -m uvicorn src.service:app --port 8000   # API: /predict, /predict/s2p
+.venv-cuda\Scripts\python -m src.bench --run runs\cm                     # скорость: CPU и GPU, 1 вариант и 1000
+.venv-cuda\Scripts\python -m src.closed_set --run runs\cm --geometry closed.csv --freq f.txt --expected-n 1000 --out submission
+.venv-cuda\Scripts\python -m pytest tests -q
+```
+
 ## Структура
 
 ```text
@@ -109,6 +123,12 @@ src/models/
 src/train.py            AdamW + warmup + Cosine, EMA, лучший EMA-чекпоинт по val r2, OOF/test прогнозы
 src/evaluate.py         таблица метрик, лучший/худший вариант, ошибка по частоте и параметрам, ансамбль
 src/predict.py          CLI прогноза, запись .s2p, бенчмарк времени
+src/checkdata.py        проверка .s2p -> кэш: имена параметров, порядок портов, сетка, сверка с read_sample
+src/service.py          FastAPI: /predict (JSON), /predict/s2p (.s2p/.zip), /health, /info
+src/bench.py            время прогноза CPU/GPU: 1 вариант и пакет 1000, сравнение с 5 мин ЭМ-расчёта
+src/closed_set.py       прогноз для закрытой выборки с проверками перед выдачей, report.json, репетиция
+scripts/                setup_cuda.ps1 (окружение), train_cm_5folds.ps1 (5 фолдов на GPU одной командой)
+tests/                  pytest: API, закрытая выборка, checkdata
 src/selfcheck.py        --self-check
 runs/<name>/            config.json, fold{k}/model.pt, metrics.json, oof_preds.npy, test_preds.npy
 ```

@@ -47,8 +47,10 @@ class Predictor:
         return cls(members, device)
 
     @torch.no_grad()
-    def predict_channels(self, x_mm: np.ndarray, bs: int = 1024) -> np.ndarray:
-        xn = D.normalize_x(x_mm)                              # float64, проверка границ ±0.05 мм
+    def predict_channels(self, x_mm: np.ndarray, bs: int = 256, check_bounds: bool = True) -> np.ndarray:
+        # bs = 256: у cm_residual на пакет приходится bs×2001 систем 12×12 complex64 (~0.6 ГБ на A при 256),
+        # при 1024 пик памяти > 4 ГБ — на 8-гигабайтной карте рядом с обучением не помещается.
+        xn = D.normalize_x(x_mm, check_bounds=check_bounds)   # float64, проверка границ ±0.05 мм
         out = np.zeros((len(xn), D.N_FREQ, D.N_CH), dtype=np.float64)
         for model, w in self.members:
             feats = D.make_features(xn, model.meta['features'])
@@ -93,19 +95,30 @@ def read_geometry_input(path: Path) -> np.ndarray:
     return np.asarray([[float(v) for v in ln.split(sep)] for ln in lines], dtype=np.float64)
 
 
-def write_s2p(out_dir: Path, x_mm: np.ndarray, s: np.ndarray, f_hz: np.ndarray):
-    """Сохранить прогнозы в Touchstone того же формата, что и исходные данные (GHz, RI)."""
+def s2p_text(x: np.ndarray, s: np.ndarray, f_hz: np.ndarray) -> str:
+    """Один вариант в Touchstone того же формата, что и исходные данные (GHz, RI, 50 Ом).
+
+    Файл читается обратно `case01_reference.read_sample` (проверено в tests/test_inference.py).
+    """
+    import io
+    header = '; '.join(f'{n}={v:.17g}' for n, v in zip(D.ref.PARAMETER_NAMES, x))
+    cols = s[:, [0, 1, 0, 1], [0, 0, 1, 1]]
+    data = np.empty((len(f_hz), 9))
+    data[:, 0] = np.asarray(f_hz) / 1e9
+    data[:, 1::2], data[:, 2::2] = cols.real, cols.imag
+    buf = io.StringIO()
+    buf.write('! Parameters = {' + header + '}\n# GHz S RI R 50.0\n')
+    buf.write('!freq ReS11 ImS11 ReS21 ImS21 ReS12 ImS12 ReS22 ImS22\n')
+    np.savetxt(buf, data, fmt='%.12g')
+    return buf.getvalue()
+
+
+def write_s2p(out_dir: Path, x_mm: np.ndarray, s: np.ndarray, f_hz: np.ndarray, names: list[str] | None = None):
+    """Сохранить прогнозы в Touchstone (GHz, RI): pred_00000.s2p … или <names[i]>.s2p."""
     out_dir.mkdir(parents=True, exist_ok=True)
     for i, (x, si) in enumerate(zip(x_mm, s)):
-        header = '; '.join(f'{n}={v:.17g}' for n, v in zip(D.ref.PARAMETER_NAMES, x))
-        cols = si[:, [0, 1, 0, 1], [0, 0, 1, 1]]
-        data = np.empty((len(f_hz), 9))
-        data[:, 0] = f_hz / 1e9
-        data[:, 1::2], data[:, 2::2] = cols.real, cols.imag
-        with (out_dir / f'pred_{i:05d}.s2p').open('w', encoding='utf-8') as fh:
-            fh.write('! Parameters = {' + header + '}\n# GHz S RI R 50.0\n')
-            fh.write('!freq ReS11 ImS11 ReS21 ImS21 ReS12 ImS12 ReS22 ImS22\n')
-            np.savetxt(fh, data, fmt='%.12g')
+        name = names[i] if names else f'pred_{i:05d}'
+        (out_dir / f'{name}.s2p').write_text(s2p_text(x, si, f_hz), encoding='utf-8')
 
 
 def benchmark(runs, weights, device, repeats: int = 200, batch: int = 1000) -> dict:
