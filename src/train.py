@@ -202,7 +202,7 @@ def run(args, log=print) -> dict:
     ds = D.load_dataset(data_cfg)
     X_mm, Y_np = ds['X'], ds['Y']
     feats64 = D.make_features(D.normalize_x(X_mm), args.features)   # float64 -> только потом float32
-    split_path = None if args.synthetic else Path(args.cache) / 'splits.json'
+    split_path = None if args.synthetic else (Path(args.splits) if args.splits else Path(args.cache) / 'splits.json')
     splits = D.get_splits(len(X_mm), split_path, n_folds=args.n_folds, test_frac=args.test_frac, seed=args.split_seed)
     prep_s = time.perf_counter() - t0
     f_norm = D.normalized_frequency(ds['f'])
@@ -262,6 +262,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--name', default=None, help='имя прогона (по умолчанию = model)')
     p.add_argument('--out', default=str(ROOT / 'runs'))
     p.add_argument('--cache', default=str(ROOT / 'data' / 'cache'))
+    p.add_argument('--splits', default='', help='свой файл сплита (по умолчанию <cache>/splits.json); если файла нет — создаётся с --test-frac')
     p.add_argument('--synthetic', type=int, default=0, help='N синтетических примеров вместо кэша')
     p.add_argument('--synthetic-seed', type=int, default=0)
     p.add_argument('--folds', default='0', help="'all' или '0,1'")
