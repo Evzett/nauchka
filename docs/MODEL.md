@@ -191,6 +191,9 @@ S = p.predict(x_mm)                                  # x_mm: (N, 17) мм → S:
 
 ## 7. Как передать веса
 
+**Веса уже в репозитории:** `weights/cm_t1500/` (config.json, fold*/model.pt, splits.json, README с метриками
+и SHA-256). Прогноз: `python -m src.predict --run weights/cm_t1500 --input geometry.csv --out preds.npz`.
+
 Всё, что нужно для прогноза, лежит в папке прогона `runs/<имя>/`:
 
 - `config.json` — настройки обучения;
